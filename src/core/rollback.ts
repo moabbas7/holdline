@@ -25,6 +25,8 @@ export interface SafeRestoreOptions {
   confirm?: (plan: RestorePlan) => Promise<boolean>;
   /** Called after the safety snapshot is recorded under its named ref, before files change. */
   onSafetyRecorded?: (safety: SnapshotInfo) => Promise<void>;
+  /** Hash every file for the safety snapshot (config: snapshots.alwaysHashContent). */
+  alwaysHashContent?: boolean;
 }
 
 /**
@@ -47,7 +49,7 @@ export async function restoreWithSafety(
 
   // Taken without moving the named ref, so a cancelled restore leaves the previous
   // safety point intact. The history ref keeps this snapshot reachable regardless.
-  const safety = await createSnapshot(repo, safetyLabel, { setRef: false });
+  const safety = await createSnapshot(repo, safetyLabel, { setRef: false, alwaysHashContent: opts.alwaysHashContent });
   const current = await readSnapshot(repo, safety.sha);
   const plan = await planRestore(repo, current, target);
 

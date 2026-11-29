@@ -10,6 +10,27 @@ Snapshots include tracked files (with uncommitted edits), untracked files, delet
 
 **Build output that isn't git-ignored.** `before` takes its snapshot first and then runs your checks, so files a build writes (an `out/` folder, generated types) appear after the snapshot. holdline records every file its own checks created or changed during `before`. In `after`, a file whose content still matches is not counted as an agent change. If the agent edited it since, it is counted, and its `why` line says so. `before` and `after` suggest the `.gitignore` lines to add.
 
+## How changes are detected
+
+Like git itself, holdline normally decides whether a file changed from its size, timestamps and inode, and reads only files that look changed. A file written in the same timestamp tick as git's index is always read, because its timestamps can't tell an edit apart (git's "racy git" check). Snapshots go through a temporary copy of your index that keeps the original's timestamp so this check still works.
+
+holdline reads every file's content on every snapshot instead when timestamps can't be relied on:
+
+- on Windows, where a file's ctime is its creation time and there are no inode numbers;
+- when git is configured to look at less of that data: `core.trustctime=false`, `core.checkStat=minimal` or `core.ignoreStat=true`;
+- when `snapshots.alwaysHashContent` is `true` in `.holdline/config.json`.
+
+**What can still go unnoticed.** Outside those cases, an edit that keeps the file's size *and* has its mtime and ctime put back to their earlier values is invisible to the timestamp check, as it is to `git status`. Ordinary tools can't set ctime, so this takes a deliberate effort, but if you want no reliance on timestamps at all, turn `snapshots.alwaysHashContent` on.
+
+**What it costs.** Reading every file means opening every file. Measured on a Mac where each file open costs about 0.2 ms (that cost dominates and parallel reads don't help):
+
+| Snapshot of | Default | `alwaysHashContent` |
+| --- | --- | --- |
+| 3,000 files (32 MB) | 0.56 s | 1.48 s |
+| 20,000 files (215 MB) | 0.59 s | 5.31 s |
+
+Machines with cheaper file opens pay much less. Tracked files that go through a clean filter (Git LFS, for example) also run through it on every snapshot when content is always read.
+
 ## Rollback
 
 `holdline rollback` restores the working tree and the staging area to the "before" snapshot. It shows what it will restore and asks first (`--yes` skips the question).

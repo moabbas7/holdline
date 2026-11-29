@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { copyFile, lstat, mkdir, rename, rm, rmdir, unlink } from 'node:fs/promises';
+import { copyFile, lstat, mkdir, rename, rm, rmdir, stat, unlink, utimes } from 'node:fs/promises';
 import path from 'node:path';
 import {
   currentBranch,
@@ -47,7 +47,10 @@ export type TempIndexEnv = {
 /**
  * Run `fn` with GIT_INDEX_FILE pointing at a fresh, uniquely named index inside this
  * worktree's git dir. The file (and any .lock left by a crashed git) is always removed.
- * With `seedFromRealIndex`, the user's index is copied first (fast: keeps stat info).
+ * With `seedFromRealIndex`, the user's index is copied first, keeping its mtime (rounded down
+ * to the second). Git treats an entry as racily clean, and compares its content, when the
+ * file's mtime isn't older than the index file's; a copy with a fresh mtime would make such
+ * entries look safely clean, so a same-size edit in the same tick would go unseen.
  * Returns whether seeding happened via the second callback argument.
  */
 export async function withTempIndex<T>(
@@ -61,7 +64,13 @@ export async function withTempIndex<T>(
     let seeded = false;
     if (opts.seedFromRealIndex) {
       try {
-        await copyFile(await gitPath(repo, 'index'), indexPath);
+        const realIndex = await gitPath(repo, 'index');
+        // Stat before copying: if git rewrites the index in between, the copy gets an older
+        // mtime than its content, which makes more entries racy (hashed), never fewer. So does
+        // rounding down to the second.
+        const mtime = Math.floor((await stat(realIndex)).mtimeMs / 1000);
+        await copyFile(realIndex, indexPath);
+        await utimes(indexPath, mtime, mtime);
         seeded = true;
       } catch (e) {
         if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
@@ -133,61 +142,135 @@ export async function resolveNamedRef(repo: RepoInfo, label: string): Promise<st
 }
 
 /**
+ * Tree of the user's staged index. write-tree may rewrite the cache-tree of the index it
+ * reads, so it runs on a copy; the user's index file is never written. write-tree uses only
+ * the blob ids in the index, never its stat data. With merge conflicts the staged state
+ * can't be written, and HEAD's tree stands in.
+ */
+export async function stagedTree(
+  repo: RepoInfo,
+  head: string | null,
+): Promise<{ tree: string; conflicted: boolean }> {
+  const cwd = repo.root;
+  const fallback = async () =>
+    head ? (await git(['rev-parse', `${head}^{tree}`], { cwd })).trim() : await emptyTree(repo);
+  return withTempIndex(
+    repo,
+    async (env, seeded) => {
+      if (!seeded) return { tree: await fallback(), conflicted: false };
+      try {
+        return { tree: (await git(['write-tree'], { cwd, env })).trim(), conflicted: false };
+      } catch (e) {
+        if (!(e instanceof GitError)) throw e;
+        return { tree: await fallback(), conflicted: true };
+      }
+    },
+    { seedFromRealIndex: true },
+  );
+}
+
+export interface HashOptions {
+  /** Hash every file's content, never trusting stat data (config: snapshots.alwaysHashContent). */
+  alwaysHashContent?: boolean;
+}
+
+/** Last value of a git bool in `git config -z --get-regexp` output: "key\nvalue" or bare "key" (true). */
+function gitBool(entry: string): boolean {
+  const nl = entry.indexOf('\n');
+  if (nl < 0) return true;
+  const v = entry.slice(nl + 1).trim().toLowerCase();
+  if (['true', 'yes', 'on'].includes(v)) return true;
+  if (['false', 'no', 'off', ''].includes(v)) return false;
+  return Number(v) !== 0;
+}
+
+/**
+ * Whether stat data can't be trusted to spot a change, so every file must be hashed: when
+ * asked to, on Windows (ctime is the creation time and there are no inode numbers, so a
+ * same-size edit whose mtime is unchanged looks clean), and when git is configured to look
+ * at less of the stat data (core.trustctime=false, core.checkStat=minimal, core.ignoreStat).
+ */
+export async function mustHashContent(repo: RepoInfo, opts: HashOptions = {}): Promise<boolean> {
+  if (opts.alwaysHashContent || process.platform === 'win32') return true;
+  const out = await gitMaybe(['config', '-z', '--get-regexp', '^core\\.(trustctime|checkstat|ignorestat)$'], {
+    cwd: repo.root,
+  });
+  const last = new Map<string, string>();
+  for (const entry of splitNul(out ?? '')) {
+    const nl = entry.indexOf('\n');
+    last.set((nl < 0 ? entry : entry.slice(0, nl)).toLowerCase(), entry);
+  }
+  const trustctime = last.get('core.trustctime');
+  const checkStat = last.get('core.checkstat');
+  const ignoreStat = last.get('core.ignorestat');
+  return (
+    (trustctime !== undefined && !gitBool(trustctime)) ||
+    (checkStat !== undefined && checkStat.slice(checkStat.indexOf('\n') + 1).trim().toLowerCase() === 'minimal') ||
+    (ignoreStat !== undefined && gitBool(ignoreStat))
+  );
+}
+
+/**
+ * Tree of the working tree (tracked + untracked, minus ignored files and .holdline/).
+ *
+ * Normally it starts from a copy of the user's index, so files whose stat data is unchanged
+ * aren't read again; git's racy-git check (kept intact by withTempIndex) still hashes any file
+ * written in the same tick as the index. When stat data can't be trusted (mustHashContent), it
+ * starts from `baseTree` (the staged tree) instead: `read-tree` gives entries no stat data, so
+ * `git add` hashes every file's content.
+ */
+export async function hashWorktree(repo: RepoInfo, baseTree: string, opts: HashOptions = {}): Promise<string> {
+  const cwd = repo.root;
+  const full = await mustHashContent(repo, opts);
+  // Sparse checkout: paths outside the cone are absent on disk on purpose, not deleted.
+  const skipped = full
+    ? splitNul(await git(['ls-files', '-z', '-t'], { cwd }))
+        .filter((e) => e.startsWith('S '))
+        .map((e) => e.slice(2))
+    : [];
+  return withTempIndex(
+    repo,
+    async (env, seeded) => {
+      if (!seeded) await git(['read-tree', baseTree], { cwd, env });
+      if (skipped.length > 0) {
+        await git(['update-index', '-z', '--skip-worktree', '--stdin'], {
+          cwd,
+          env,
+          input: skipped.join('\0') + '\0',
+        });
+      }
+      // No other cached shortcuts: fsmonitor tokens, untracked-cache directory mtimes,
+      // assume-unchanged. An exclude pathspec for .holdline errors out when .holdline is
+      // git-ignored, so stage everything first and drop .holdline from the temp index afterwards.
+      await git(
+        ['-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false', '-c', 'core.ignoreStat=false', 'add', '-A', '--', '.'],
+        { cwd, env },
+      );
+      await git(['rm', '-r', '--cached', '-q', '--ignore-unmatch', '--', HOLDLINE_DIR], { cwd, env });
+      return (await git(['write-tree'], { cwd, env })).trim();
+    },
+    { seedFromRealIndex: !full },
+  );
+}
+
+/**
  * Snapshot the whole working tree. Always records a history ref; with `setRef`
  * (default true) also points refs/holdline/<wt>/<label> at it.
  */
 export async function createSnapshot(
   repo: RepoInfo,
   label: string,
-  opts: { setRef?: boolean } = {},
+  opts: { setRef?: boolean } & HashOptions = {},
 ): Promise<SnapshotInfo> {
   const cwd = repo.root;
   const head = await headSha(repo);
   const branch = await currentBranch(repo);
 
-  // 1. The staged tree. write-tree may rewrite the cache-tree of the index it reads,
-  //    so it runs on a copy; the user's index file is never written.
-  let indexConflicted = false;
-  const indexTree = await withTempIndex(
-    repo,
-    async (env, seeded) => {
-      if (!seeded) {
-        return head
-          ? (await git(['rev-parse', `${head}^{tree}`], { cwd })).trim()
-          : await emptyTree(repo);
-      }
-      try {
-        return (await git(['write-tree'], { cwd, env })).trim();
-      } catch (e) {
-        if (!(e instanceof GitError)) throw e;
-        indexConflicted = true;
-        return head
-          ? (await git(['rev-parse', `${head}^{tree}`], { cwd })).trim()
-          : await emptyTree(repo);
-      }
-    },
-    { seedFromRealIndex: true },
-  );
-
-  // 2. The working tree: start from a copy of the index (keeps stat info, so unchanged
-  //    files aren't re-hashed), then stage everything that isn't ignored.
-  const tree = await withTempIndex(
-    repo,
-    async (env, seeded) => {
-      if (!seeded) {
-        await git(head ? ['read-tree', head] : ['read-tree', '--empty'], { cwd, env });
-      }
-      // An exclude pathspec for .holdline errors out when .holdline is git-ignored,
-      // so stage everything first and drop .holdline from the temp index afterwards.
-      await git(['add', '-A', '--', '.'], { cwd, env });
-      await git(['rm', '-r', '--cached', '-q', '--ignore-unmatch', '--', HOLDLINE_DIR], {
-        cwd,
-        env,
-      });
-      return (await git(['write-tree'], { cwd, env })).trim();
-    },
-    { seedFromRealIndex: true },
-  );
+  // 1. The staged tree, and 2. the working tree.
+  const staged = await stagedTree(repo, head);
+  const indexTree = staged.tree;
+  const indexConflicted = staged.conflicted;
+  const tree = await hashWorktree(repo, indexTree, opts);
 
   // 3. Commits and refs.
   const createdAt = new Date().toISOString();

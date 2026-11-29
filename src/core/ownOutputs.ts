@@ -7,34 +7,20 @@
  * nothing the user sees changes) and every path that differs from the snapshot is recorded
  * with its blob. In `after`, a path whose blob still matches was written by holdline only.
  */
-import { git, splitNul, type RepoInfo } from './git.js';
-import { withTempIndex } from './snapshot.js';
-import { HOLDLINE_DIR } from './store.js';
+import { git, headSha, splitNul, type RepoInfo } from './git.js';
+import { hashWorktree, stagedTree, type HashOptions } from './snapshot.js';
 
 /** path → blob sha after holdline's commands ran (null: they deleted it). */
 export type OwnOutputs = Record<string, string | null>;
 
 /** Tree of the current working tree (tracked + untracked, not ignored), .holdline excluded. */
-export async function worktreeTree(repo: RepoInfo): Promise<string> {
-  const cwd = repo.root;
-  return withTempIndex(
-    repo,
-    async (env, seeded) => {
-      if (!seeded) {
-        const head = (await git(['rev-parse', '--verify', '-q', 'HEAD'], { cwd }).catch(() => '')).trim();
-        await git(head ? ['read-tree', head] : ['read-tree', '--empty'], { cwd, env });
-      }
-      await git(['add', '-A', '--', '.'], { cwd, env });
-      await git(['rm', '-r', '--cached', '-q', '--ignore-unmatch', '--', HOLDLINE_DIR], { cwd, env });
-      return (await git(['write-tree'], { cwd, env })).trim();
-    },
-    { seedFromRealIndex: true },
-  );
+export async function worktreeTree(repo: RepoInfo, opts: HashOptions = {}): Promise<string> {
+  return hashWorktree(repo, (await stagedTree(repo, await headSha(repo))).tree, opts);
 }
 
 /** Paths that differ between the snapshot and the working tree now, with their blob now. */
-export async function changesSince(repo: RepoInfo, snapshotSha: string): Promise<OwnOutputs> {
-  const tree = await worktreeTree(repo);
+export async function changesSince(repo: RepoInfo, snapshotSha: string, opts: HashOptions = {}): Promise<OwnOutputs> {
+  const tree = await worktreeTree(repo, opts);
   const out = await git(['diff-tree', '-r', '-z', '--no-renames', `${snapshotSha}^{tree}`, tree], { cwd: repo.root });
   const parts = splitNul(out);
   const result: OwnOutputs = {};

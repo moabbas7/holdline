@@ -1,6 +1,6 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { loadConfig, type Config } from '../core/config.js';
+import { hashOptions, loadConfig, type Config } from '../core/config.js';
 import { HoldlineError } from '../core/errors.js';
 import { headSha, objectExists, type RepoInfo } from '../core/git.js';
 import { gitignoreSuggestion, splitOwnOutputs, topLevelNames } from '../core/ownOutputs.js';
@@ -53,7 +53,7 @@ export async function afterCommand(cwd: string, opts: AfterOptions, io: Io): Pro
     }
 
     await preflightLargeFiles(project, config.largeUntrackedWarnMB, io, { canCancel: false });
-    const snap = await createSnapshot(repo, 'after');
+    const snap = await createSnapshot(repo, 'after', hashOptions(config));
     const own = await splitOwnOutputs(repo, snap.sha, session.ownOutputs);
     const ownOutputs = { excluded: new Set(own.excluded), edited: new Set(own.edited) };
 

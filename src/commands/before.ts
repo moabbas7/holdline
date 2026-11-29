@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { configHash, matchCandidate, saveCandidate, type BaselineCandidate } from '../core/baseline.js';
-import { loadConfig, type Config } from '../core/config.js';
+import { hashOptions, loadConfig, type Config } from '../core/config.js';
 import { CancelledError, HoldlineError } from '../core/errors.js';
 import { DEFAULT_KEEP, pruneHistory } from '../core/prune.js';
 import { readSession, writeSession, type Session } from '../core/session.js';
@@ -69,7 +69,7 @@ export async function captureBaseline(
 ): Promise<CapturedBaseline> {
   const { repo, root, paths } = project;
   const tag: BaselineTag = opts.label;
-  const snap = await createSnapshot(repo, opts.label, { setRef: opts.label === 'before' });
+  const snap = await createSnapshot(repo, opts.label, { setRef: opts.label === 'before', ...hashOptions(config) });
   if (opts.label === 'before') {
     io.log(`Snapshot ${io.c.bold(short(snap.sha))} saved as ${refName(repo, 'before')}`);
     if (snap.indexConflicted) {
@@ -112,7 +112,7 @@ export async function captureBaseline(
     );
   }
   // Files written by the checks themselves (build output that isn't git-ignored).
-  const ownOutputs = ran ? await changesSince(repo, snap.sha) : {};
+  const ownOutputs = ran ? await changesSince(repo, snap.sha, hashOptions(config)) : {};
   return { snap, runDir, results, ownOutputs, reused: candidate && reused.length ? { source: candidate.source, probes: reused } : null };
 }
 
@@ -141,7 +141,7 @@ export async function keepBaseline(
     }
     const trees = [{ tree: snap.tree, indexTree: snap.indexTree }];
     // The run's own checks may have written files git doesn't ignore: the tree is then valid too.
-    const now = await worktreeTree(repo);
+    const now = await worktreeTree(repo, hashOptions(config));
     if (now !== snap.tree) trees.push({ tree: now, indexTree: snap.indexTree });
     await saveCandidate(root, { source, configHash: await configHash(root, config), trees, snapshotSha: snap.sha, probes: kept });
   } catch (e) {

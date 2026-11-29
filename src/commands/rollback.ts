@@ -2,7 +2,7 @@ import { CancelledError } from '../core/errors.js';
 import { restoreWithSafety, type SafeRestoreOutcome } from '../core/rollback.js';
 import { writeRollback } from '../core/session.js';
 import { planIsEmpty } from '../core/snapshot.js';
-import { loadConfig } from '../core/config.js';
+import { hashOptions, loadConfig } from '../core/config.js';
 import type { Io } from '../io.js';
 import { enabledProbes } from '../probes/registry.js';
 import type { RollbackContext } from '../probes/types.js';
@@ -65,6 +65,7 @@ export async function rollbackCommand(cwd: string, opts: RollbackOptions, io: Io
 
     let nothingToDo = false;
     const outcome = await restoreWithSafety(repo, session.snapshot.sha, 'pre-rollback', {
+      ...hashOptions(config),
       confirm: async (plan) => {
         if (planIsEmpty(plan)) {
           nothingToDo = true;

@@ -1,4 +1,4 @@
-import { loadConfig } from '../core/config.js';
+import { hashOptions, loadConfig } from '../core/config.js';
 import { CancelledError, HoldlineError } from '../core/errors.js';
 import { restoreWithSafety, type SafeRestoreOutcome } from '../core/rollback.js';
 import { readRollback, writeRollback } from '../core/session.js';
@@ -25,6 +25,7 @@ export async function undoRollbackCommand(
 
     let nothingToDo = false;
     const outcome = await restoreWithSafety(repo, record.preRollback, 'pre-undo', {
+      ...hashOptions(config),
       confirm: async (plan) => {
         if (planIsEmpty(plan)) {
           nothingToDo = true;

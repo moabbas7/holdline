@@ -23,6 +23,8 @@ export interface Config {
   probes?: Record<string, { enabled?: boolean; [key: string]: unknown }>;
   /** Claude Code hook settings (see src/hooks/settings.ts). */
   hooks?: Record<string, unknown>;
+  /** Snapshot settings. `alwaysHashContent`: hash every file, never trust stat data (slower). */
+  snapshots?: { alwaysHashContent?: boolean };
 }
 
 export const DEFAULT_TIMEOUTS: Record<CheckName, number> = {
@@ -69,7 +71,21 @@ export async function loadConfig(root: string): Promise<Config> {
     checks,
     ...(raw.probes ? { probes: raw.probes } : {}),
     ...(raw.hooks && typeof raw.hooks === 'object' ? { hooks: raw.hooks } : {}),
+    ...(raw.snapshots && typeof raw.snapshots === 'object' ? { snapshots: snapshotsConfig(file, raw.snapshots) } : {}),
   };
+}
+
+function snapshotsConfig(file: string, raw: object): NonNullable<Config['snapshots']> {
+  const v = (raw as { alwaysHashContent?: unknown }).alwaysHashContent;
+  if (v !== undefined && typeof v !== 'boolean') {
+    throw new HoldlineError(`${file}: snapshots.alwaysHashContent must be true or false.`);
+  }
+  return v === undefined ? {} : { alwaysHashContent: v };
+}
+
+/** Options for snapshot and working-tree hashing derived from the config. */
+export function hashOptions(config: Config | null | undefined): { alwaysHashContent: boolean } {
+  return { alwaysHashContent: config?.snapshots?.alwaysHashContent === true };
 }
 
 export async function saveConfig(root: string, config: Config): Promise<void> {

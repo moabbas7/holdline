@@ -36,6 +36,7 @@ A config written by `holdline init` looks like this:
 | `checks` | required | The `build`, `typecheck`, `lint` and `test` commands. Each is `null` (off), a command string, or `{ "command": "…", "timeoutSec": n }`. Default timeouts: build 600 s, typecheck 300 s, lint 300 s, test 900 s. |
 | `probes` | | Per-probe settings, below. `{ "enabled": false }` turns any probe off. |
 | `hooks` | | Claude Code hook settings, below. |
+| `snapshots` | | `{ "alwaysHashContent": true }` reads every file's content on every snapshot instead of trusting timestamps for unchanged-looking files. Slower on large repos; see [How changes are detected](snapshots.md#how-changes-are-detected). Default `false`. |
 
 ## `hooks`
 

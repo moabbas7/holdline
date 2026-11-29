@@ -11,7 +11,7 @@ import { afterCommand, type AfterReport } from '../commands/after.js';
 import { amendTaskCommand, beforeCommand, captureBaseline, keepBaseline, MAX_TASK_TEXT } from '../commands/before.js';
 import { locked } from '../commands/common.js';
 import { configHash, readCandidate } from '../core/baseline.js';
-import { loadConfig, type Config } from '../core/config.js';
+import { hashOptions, loadConfig, type Config } from '../core/config.js';
 import { git, type RepoInfo } from '../core/git.js';
 import { LockedError } from '../core/lock.js';
 import { worktreeTree } from '../core/ownOutputs.js';
@@ -117,7 +117,7 @@ export async function warmHook(input: HookInput, ctx: HookContext): Promise<Hook
   const hash = await configHash(ctx.root, config);
   const cand = await readCandidate(ctx.root);
   if (cand && cand.configHash === hash) {
-    const tree = await worktreeTree(ctx.repo);
+    const tree = await worktreeTree(ctx.repo, hashOptions(config));
     if (cand.trees.some((t) => t.tree === tree)) return { outcome: 'up-to-date' };
   }
   return locked(ctx.root, 'hook-warm', ctx.io, async (project) => {
@@ -155,7 +155,7 @@ async function isFollowUp(ctx: HookContext, session: Session | null, prev: Turn 
   const report = await lastReport(ctx.root);
   if (report && report.sessionCreatedAt === session.createdAt) return unresolvedOf(report).length > 0;
   if (prev && prev.status === 'ready' && prev.sessionCreatedAt === session.createdAt) {
-    return (await worktreeTree(ctx.repo)) !== session.snapshot.tree;
+    return (await worktreeTree(ctx.repo, hashOptions(ctx.config))) !== session.snapshot.tree;
   }
   return false;
 }
